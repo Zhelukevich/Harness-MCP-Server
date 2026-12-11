@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings 0",
     "lint:fix": "npm run lint -- --fix",
-    "test": "npm run build && tsx --test test.ts",
+    "test": "npm run build && tsx --test tests/*.test.ts",
     "check": "npm run lint && npm test"
   },
   "engines": {

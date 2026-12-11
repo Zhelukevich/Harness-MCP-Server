@@ -8,6 +8,6 @@
     "verbatimModuleSyntax": true,
     "types": ["node"]
   },
-  "include": ["server.ts", "test.ts", "types.ts", "scripts/**/*.ts"],
+  "include": ["server.ts", "src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts"],
   "exclude": ["node_modules", "dist", "kit"]
 }
