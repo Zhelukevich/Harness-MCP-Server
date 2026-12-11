@@ -2,11 +2,17 @@ import { cp } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
-const projectRoot = new URL('../', import.meta.url);
+const projectDirectory = new URL('../', import.meta.url);
+const serverEntryPath = fileURLToPath(new URL('server.ts', projectDirectory));
+const serverOutputPath = fileURLToPath(
+  new URL('dist/server.mjs', projectDirectory),
+);
+const sourceKitDirectory = new URL('kit/', projectDirectory);
+const outputKitDirectory = new URL('dist/kit/', projectDirectory);
 
 await build({
-  entryPoints: [fileURLToPath(new URL('server.ts', projectRoot))],
-  outfile: fileURLToPath(new URL('dist/server.mjs', projectRoot)),
+  entryPoints: [serverEntryPath],
+  outfile: serverOutputPath,
   bundle: true,
   platform: 'node',
   format: 'esm',
@@ -14,6 +20,6 @@ await build({
   sourcemap: true,
 });
 
-await cp(new URL('kit/', projectRoot), new URL('dist/kit/', projectRoot), {
+await cp(sourceKitDirectory, outputKitDirectory, {
   recursive: true,
 });

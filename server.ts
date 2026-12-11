@@ -11,14 +11,14 @@ import type {
   ToolDefinition,
 } from './types.js';
 
-const root = fileURLToPath(new URL('./kit/', import.meta.url));
-const skills = readdirSync(join(root, '.agents/skills')).sort();
-const agents = readdirSync(join(root, '.codex/agents'))
-  .filter(x => x.endsWith('.toml'))
+const kitDirectory = fileURLToPath(new URL('./kit/', import.meta.url));
+const skillNames = readdirSync(join(kitDirectory, '.agents/skills')).sort();
+const agentFileNames = readdirSync(join(kitDirectory, '.codex/agents'))
+  .filter(fileName => fileName.endsWith('.toml'))
   .sort();
 const sessions = new Map<string, HarnessSession>();
-const str: StringProperty = { type: 'string', minLength: 1 };
-const tool = (
+const nonEmptyStringSchema: StringProperty = { type: 'string', minLength: 1 };
+const defineTool = (
   name: string,
   description: string,
   properties: Record<string, StringProperty> = {},
@@ -33,8 +33,8 @@ const tool = (
     additionalProperties: false,
   },
 });
-const tools = [
-  tool(
+const toolDefinitions = [
+  defineTool(
     'start_harness',
     'Start discovery. Ask the user the returned questions before confirmation.',
     {
@@ -43,142 +43,234 @@ const tools = [
     },
     ['project_type'],
   ),
-  tool(
+  defineTool(
     'confirm_stack',
     'Only call after explicit user confirmation in chat. Records confirmed stack; does not independently authenticate human approval.',
-    { session_id: str, stack: str, user_confirmation: str },
+    {
+      session_id: nonEmptyStringSchema,
+      stack: nonEmptyStringSchema,
+      user_confirmation: nonEmptyStringSchema,
+    },
     ['session_id', 'stack', 'user_confirmation'],
   ),
-  tool('list_roles', 'List available skills and agent configurations'),
-  tool(
+  defineTool('list_roles', 'List available skills and agent configurations'),
+  defineTool(
     'get_role',
     'Read a bundled skill or agent. Discovery and audit are read-only; implementation requires confirmed stack and approved plan.',
-    { kind: { type: 'string', enum: ['skill', 'agent'] }, name: str },
+    {
+      kind: { type: 'string', enum: ['skill', 'agent'] },
+      name: nonEmptyStringSchema,
+    },
     ['kind', 'name'],
   ),
-  tool(
+  defineTool(
     'propose_plan',
     'Record proposed plan after stack confirmation; show plan to user.',
-    { session_id: str, plan: str },
+    { session_id: nonEmptyStringSchema, plan: nonEmptyStringSchema },
     ['session_id', 'plan'],
   ),
-  tool(
+  defineTool(
     'approve_plan',
     'Record explicit user approval of proposed plan.',
-    { session_id: str, user_confirmation: str },
+    {
+      session_id: nonEmptyStringSchema,
+      user_confirmation: nonEmptyStringSchema,
+    },
     ['session_id', 'user_confirmation'],
   ),
-  tool(
+  defineTool(
     'get_implementation_kit',
     'Return bundled configuration files after stack confirmation and plan approval. Client applies selected files; server never writes project files.',
-    { session_id: str },
+    { session_id: nonEmptyStringSchema },
     ['session_id'],
   ),
-  tool('get_rubric', 'Return audit and evaluation rubric'),
+  defineTool('get_rubric', 'Return audit and evaluation rubric'),
 ];
-const read = (p: string): string => readFileSync(join(root, p), 'utf8');
+
+const supportedProtocolVersions = ['2024-11-05', '2025-03-26', '2025-06-18'];
+const defaultProtocolVersion = '2025-06-18';
+
+function readKitFile(relativePath: string): string {
+  return readFileSync(join(kitDirectory, relativePath), 'utf8');
+}
 
 function asError(error: unknown): Error & { code?: number } {
   return error instanceof Error ? error : new Error(String(error));
 }
 
-function validate(
+function validateToolArguments(
   schema: InputSchema,
-  a: unknown,
-): asserts a is Record<string, string> {
-  if (!a || typeof a !== 'object' || Array.isArray(a))
+  toolArguments: unknown,
+): asserts toolArguments is Record<string, string> {
+  if (
+    !toolArguments ||
+    typeof toolArguments !== 'object' ||
+    Array.isArray(toolArguments)
+  ) {
     throw Error('Expected object');
-  for (const k of schema.required) if (!(k in a)) throw Error('Missing ' + k);
-  for (const [k, v] of Object.entries(a)) {
-    const p = schema.properties[k];
+  }
+
+  for (const requiredProperty of schema.required) {
+    if (!(requiredProperty in toolArguments))
+      throw Error('Missing ' + requiredProperty);
+  }
+
+  for (const [propertyName, propertyValue] of Object.entries(toolArguments)) {
+    const propertySchema = schema.properties[propertyName];
     if (
-      !p ||
-      typeof v !== 'string' ||
-      (p.minLength && !v.trim()) ||
-      (p.enum && !p.enum.includes(v))
-    )
-      throw Error('Invalid ' + k);
+      !propertySchema ||
+      typeof propertyValue !== 'string' ||
+      (propertySchema.minLength && !propertyValue.trim()) ||
+      (propertySchema.enum && !propertySchema.enum.includes(propertyValue))
+    ) {
+      throw Error('Invalid ' + propertyName);
+    }
   }
 }
-function run(n: string | undefined, a: unknown): unknown {
-  const t = tools.find(x => x.name === n);
-  if (!t) throw Error('Unknown tool');
-  validate(t.inputSchema, a);
-  if (n === 'list_roles') return { skills, agents };
-  if (n === 'get_rubric') return read('harness-kit-reference/rubric.md');
-  if (n === 'get_role') {
-    const list = a.kind === 'skill' ? skills : agents;
-    if (!list.includes(a.name)) throw Error('Unknown role');
-    return read(
-      a.kind === 'skill'
-        ? `.agents/skills/${a.name}/SKILL.md`
-        : `.codex/agents/${a.name}`,
-    );
+
+function readRole(kind: string, roleName: string): string {
+  const availableRoles = kind === 'skill' ? skillNames : agentFileNames;
+  if (!availableRoles.includes(roleName)) throw Error('Unknown role');
+
+  const relativePath =
+    kind === 'skill'
+      ? `.agents/skills/${roleName}/SKILL.md`
+      : `.codex/agents/${roleName}`;
+  return readKitFile(relativePath);
+}
+
+function startSession(detectedStack?: string) {
+  const sessionId = randomUUID();
+  sessions.set(sessionId, { phase: 'discovery' });
+  return {
+    session_id: sessionId,
+    phase: 'discovery',
+    detected_stack: detectedStack ?? null,
+    questions: [
+      'Какой тип приложения и технологический стек?',
+      'Какие архитектура, менеджер пакетов, тесты и CI уже используются или желательны?',
+      'Какие ограничения безопасности и окружения?',
+      'Подтверждаете итоговый стек?',
+    ],
+    instruction:
+      'Ask only relevant questions; for existing projects inspect manifests first. Wait for explicit user confirmation.',
+  };
+}
+
+function getSession(sessionId: string): HarnessSession {
+  const session = sessions.get(sessionId);
+  if (!session) throw Error('Unknown session; start again');
+  return session;
+}
+
+function getImplementationKit(session: HarnessSession) {
+  if (session.phase !== 'approved') {
+    throw Error('Confirm stack and approve plan first');
   }
-  if (n === 'start_harness') {
-    const id = randomUUID();
-    sessions.set(id, { phase: 'discovery' });
+
+  const filePaths = [
+    ...skillNames.map(skillName => `.agents/skills/${skillName}/SKILL.md`),
+    ...agentFileNames.map(fileName => `.codex/agents/${fileName}`),
+    'AGENTS.harness.example.md',
+    'harness-kit-reference/rubric.md',
+    'harness-kit-reference/templates.md',
+  ];
+
+  return {
+    stack: session.stack,
+    plan: session.plan,
+    instruction:
+      'Apply only approved relevant files; adapt examples to confirmed stack; preserve existing files; run checks and independent evaluation.',
+    files: Object.fromEntries(
+      filePaths.map(relativePath => [relativePath, readKitFile(relativePath)]),
+    ),
+  };
+}
+
+function executeSessionTool(
+  toolName: string,
+  toolArguments: Record<string, string>,
+): unknown {
+  const session = getSession(toolArguments.session_id);
+  switch (toolName) {
+    case 'confirm_stack':
+      session.stack = toolArguments.stack;
+      session.phase = 'confirmed';
+      delete session.plan;
+      return { phase: session.phase, stack: session.stack };
+    case 'propose_plan':
+      if (!session.stack) throw Error('Confirm stack first');
+      session.plan = toolArguments.plan;
+      session.phase = 'proposed';
+      return { phase: session.phase, plan: session.plan };
+    case 'approve_plan':
+      if (session.phase !== 'proposed') throw Error('Propose plan first');
+      session.phase = 'approved';
+      return { phase: session.phase };
+    case 'get_implementation_kit':
+      return getImplementationKit(session);
+  }
+}
+
+function executeTool(
+  toolName: string | undefined,
+  toolArguments: unknown,
+): unknown {
+  const toolDefinition = toolDefinitions.find(
+    definition => definition.name === toolName,
+  );
+  if (!toolDefinition) throw Error('Unknown tool');
+  validateToolArguments(toolDefinition.inputSchema, toolArguments);
+
+  switch (toolDefinition.name) {
+    case 'list_roles':
+      return { skills: skillNames, agents: agentFileNames };
+    case 'get_rubric':
+      return readKitFile('harness-kit-reference/rubric.md');
+    case 'get_role':
+      return readRole(toolArguments.kind, toolArguments.name);
+    case 'start_harness':
+      return startSession(toolArguments.detected_stack);
+    default:
+      return executeSessionTool(toolDefinition.name, toolArguments);
+  }
+}
+
+function handleToolCall(request: RpcRequest) {
+  try {
+    const toolOutput = executeTool(
+      request.params?.name,
+      request.params?.arguments ?? {},
+    );
     return {
-      session_id: id,
-      phase: 'discovery',
-      detected_stack: a.detected_stack ?? null,
-      questions: [
-        'Какой тип приложения и технологический стек?',
-        'Какие архитектура, менеджер пакетов, тесты и CI уже используются или желательны?',
-        'Какие ограничения безопасности и окружения?',
-        'Подтверждаете итоговый стек?',
+      content: [
+        {
+          type: 'text',
+          text:
+            typeof toolOutput === 'string'
+              ? toolOutput
+              : JSON.stringify(toolOutput, null, 2),
+        },
       ],
-      instruction:
-        'Ask only relevant questions; for existing projects inspect manifests first. Wait for explicit user confirmation.',
+    };
+  } catch (error) {
+    return {
+      isError: true,
+      content: [{ type: 'text', text: asError(error).message }],
     };
   }
-  const s = sessions.get(a.session_id);
-  if (!s) throw Error('Unknown session; start again');
-  switch (n) {
-    case 'confirm_stack':
-      s.stack = a.stack;
-      s.phase = 'confirmed';
-      delete s.plan;
-      return { phase: s.phase, stack: s.stack };
-    case 'propose_plan':
-      if (!s.stack) throw Error('Confirm stack first');
-      s.plan = a.plan;
-      s.phase = 'proposed';
-      return { phase: s.phase, plan: s.plan };
-    case 'approve_plan':
-      if (s.phase !== 'proposed') throw Error('Propose plan first');
-      s.phase = 'approved';
-      return { phase: s.phase };
-    case 'get_implementation_kit':
-      if (s.phase !== 'approved')
-        throw Error('Confirm stack and approve plan first');
-      return {
-        stack: s.stack,
-        plan: s.plan,
-        instruction:
-          'Apply only approved relevant files; adapt examples to confirmed stack; preserve existing files; run checks and independent evaluation.',
-        files: Object.fromEntries(
-          [
-            ...skills.map(x => `.agents/skills/${x}/SKILL.md`),
-            ...agents.map(x => `.codex/agents/${x}`),
-            'AGENTS.harness.example.md',
-            'harness-kit-reference/rubric.md',
-            'harness-kit-reference/templates.md',
-          ].map(p => [p, read(p)]),
-        ),
-      };
-  }
 }
-function dispatch(m: RpcRequest): unknown {
-  switch (m.method) {
+
+function dispatchRequest(request: RpcRequest): unknown {
+  switch (request.method) {
     case 'initialize': {
-      const protocolVersion = m.params?.protocolVersion;
+      const requestedProtocolVersion = request.params?.protocolVersion;
       return {
         protocolVersion:
-          protocolVersion &&
-          ['2024-11-05', '2025-03-26', '2025-06-18'].includes(protocolVersion)
-            ? protocolVersion
-            : '2025-06-18',
+          requestedProtocolVersion &&
+          supportedProtocolVersions.includes(requestedProtocolVersion)
+            ? requestedProtocolVersion
+            : defaultProtocolVersion,
         capabilities: { tools: {} },
         serverInfo: { name: 'harness-mcp-local', version: '1.0.0' },
         instructions:
@@ -188,49 +280,40 @@ function dispatch(m: RpcRequest): unknown {
     case 'ping':
       return {};
     case 'tools/list':
-      return { tools };
+      return { tools: toolDefinitions };
     case 'tools/call':
-      try {
-        const r = run(m.params?.name, m.params?.arguments ?? {});
-        return {
-          content: [
-            {
-              type: 'text',
-              text: typeof r === 'string' ? r : JSON.stringify(r, null, 2),
-            },
-          ],
-        };
-      } catch (e) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: asError(e).message }],
-        };
-      }
+      return handleToolCall(request);
     default:
       throw Object.assign(Error('Method not found'), { code: -32601 });
   }
 }
-for await (const line of createInterface({
-  input: process.stdin,
-  crlfDelay: Infinity,
-})) {
-  let m: RpcRequest | undefined;
+
+function handleInputLine(line: string): void {
+  let request: RpcRequest | undefined;
   try {
-    m = JSON.parse(line) as RpcRequest;
-    if (!Object.hasOwn(m, 'id')) continue;
-    const result = dispatch(m);
-    console.log(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }));
-  } catch (e) {
-    const error = asError(e);
+    request = JSON.parse(line) as RpcRequest;
+    if (!Object.hasOwn(request, 'id')) return;
+    const result = dispatchRequest(request);
+    console.log(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }));
+  } catch (caughtError) {
+    const error = asError(caughtError);
     console.log(
       JSON.stringify({
         jsonrpc: '2.0',
-        id: m?.id ?? null,
+        id: request?.id ?? null,
         error: {
-          code: error.code ?? (m ? -32603 : -32700),
+          code: error.code ?? (request ? -32603 : -32700),
           message: error.message,
         },
       }),
     );
   }
+}
+
+const inputLines = createInterface({
+  input: process.stdin,
+  crlfDelay: Infinity,
+});
+for await (const line of inputLines) {
+  handleInputLine(line);
 }
