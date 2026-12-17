@@ -144,3 +144,5 @@ Docker изолирует процесс MCP-сервера; настройка 
 Правила оформления кода, тестирования, коммитов и pull request описаны в [AGENTS.md](AGENTS.md). Перед отправкой изменений выполните `npm run check`. Каталог `dist/` генерируется автоматически; изменения вносите в исходники и `kit/`. Оставляйте stdout только для JSON-RPC сообщений.
 
 Состав и установка файлов набора описаны в [kit/README.md](kit/README.md). Его навыки и определения агентов — распространяемые материалы; их чтение через MCP само по себе не устанавливает их в проект клиента.
+
+[![M8ven Score](https://m8ven.ai/badge/mcp/zhelukevich-harness-mcp-server-q8q8n2?v=3d6c66eec0f030c787a96d26c39a5858)](https://m8ven.ai/mcp/zhelukevich-harness-mcp-server-q8q8n2?s=readme)
