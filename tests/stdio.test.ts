@@ -27,6 +27,25 @@ for (const serverEntry of serverEntries) {
         'tools/list',
       );
       assert.equal(listedTools.tools.length, 8);
+      const readOnlyTools = [
+        'list_roles',
+        'get_role',
+        'get_implementation_kit',
+        'get_rubric',
+      ];
+      const destructiveTools = ['confirm_stack', 'propose_plan'];
+      for (const { name, annotations } of listedTools.tools) {
+        assert.deepEqual(
+          annotations,
+          {
+            readOnlyHint: readOnlyTools.includes(name),
+            destructiveHint: destructiveTools.includes(name),
+            idempotentHint: name !== 'start_harness',
+            openWorldHint: false,
+          },
+          name,
+        );
+      }
 
       const { session_id: sessionId } = parseToolOutput<{
         session_id: string;

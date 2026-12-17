@@ -11,10 +11,18 @@ export interface InputSchema {
   additionalProperties: false;
 }
 
+export interface ToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+}
+
 export interface ToolDefinition {
   name: string;
   description: string;
   inputSchema: InputSchema;
+  annotations: ToolAnnotations;
 }
 
 export interface ToolRegistry {

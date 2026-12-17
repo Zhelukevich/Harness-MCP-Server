@@ -1,6 +1,11 @@
 import type { SessionService } from '../harness/sessions.js';
 import type { KitCatalog } from '../kit/catalog.js';
-import type { StringProperty, ToolDefinition, ToolRegistry } from './types.js';
+import type {
+  StringProperty,
+  ToolAnnotations,
+  ToolDefinition,
+  ToolRegistry,
+} from './types.js';
 import { validateToolArguments } from './validation.js';
 
 type ToolHandler = (toolArguments: Record<string, string>) => unknown;
@@ -13,6 +18,7 @@ function defineTool(
   name: string,
   handler: ToolHandler,
   description: string,
+  annotations: ToolAnnotations,
   properties: Record<string, StringProperty> = {},
   required: string[] = [],
 ): RegisteredTool {
@@ -25,6 +31,7 @@ function defineTool(
       required,
       additionalProperties: false,
     },
+    annotations,
     handler,
   };
 }
@@ -39,11 +46,23 @@ export function createToolRegistry({
   catalog,
 }: RegistryDependencies): ToolRegistry {
   const nonEmptyStringSchema: StringProperty = { type: 'string', minLength: 1 };
+  const readOnlyAnnotations: ToolAnnotations = {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  };
   const toolDefinitions = [
     defineTool(
       'start_harness',
       toolArguments => sessions.start(toolArguments.detected_stack),
       'Start discovery. Ask the user the returned questions before confirmation.',
+      {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
       {
         project_type: { type: 'string', enum: ['new', 'existing'] },
         detected_stack: { type: 'string' },
@@ -56,6 +75,12 @@ export function createToolRegistry({
         sessions.confirmStack(toolArguments.session_id, toolArguments.stack),
       'Only call after explicit user confirmation in chat. Records confirmed stack; does not independently authenticate human approval.',
       {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      {
         session_id: nonEmptyStringSchema,
         stack: nonEmptyStringSchema,
         user_confirmation: nonEmptyStringSchema,
@@ -66,11 +91,13 @@ export function createToolRegistry({
       'list_roles',
       () => catalog.listRoles(),
       'List available skills and agent configurations',
+      readOnlyAnnotations,
     ),
     defineTool(
       'get_role',
       toolArguments => catalog.readRole(toolArguments.kind, toolArguments.name),
       'Read a bundled skill or agent. Discovery and audit are read-only; implementation requires confirmed stack and approved plan.',
+      readOnlyAnnotations,
       {
         kind: { type: 'string', enum: ['skill', 'agent'] },
         name: nonEmptyStringSchema,
@@ -82,6 +109,12 @@ export function createToolRegistry({
       toolArguments =>
         sessions.proposePlan(toolArguments.session_id, toolArguments.plan),
       'Record proposed plan after stack confirmation; show plan to user.',
+      {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       { session_id: nonEmptyStringSchema, plan: nonEmptyStringSchema },
       ['session_id', 'plan'],
     ),
@@ -89,6 +122,12 @@ export function createToolRegistry({
       'approve_plan',
       toolArguments => sessions.approvePlan(toolArguments.session_id),
       'Record explicit user approval of proposed plan.',
+      {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       {
         session_id: nonEmptyStringSchema,
         user_confirmation: nonEmptyStringSchema,
@@ -108,6 +147,7 @@ export function createToolRegistry({
         };
       },
       'Return bundled configuration files after stack confirmation and plan approval. Client applies selected files; server never writes project files.',
+      readOnlyAnnotations,
       { session_id: nonEmptyStringSchema },
       ['session_id'],
     ),
@@ -115,15 +155,19 @@ export function createToolRegistry({
       'get_rubric',
       () => catalog.readRubric(),
       'Return audit and evaluation rubric',
+      readOnlyAnnotations,
     ),
   ];
 
   function list(): ToolDefinition[] {
-    return toolDefinitions.map(({ name, description, inputSchema }) => ({
-      name,
-      description,
-      inputSchema,
-    }));
+    return toolDefinitions.map(
+      ({ name, description, inputSchema, annotations }) => ({
+        name,
+        description,
+        inputSchema,
+        annotations,
+      }),
+    );
   }
 
   function execute(
