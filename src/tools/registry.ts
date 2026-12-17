@@ -70,6 +70,14 @@ export function createToolRegistry({
       ['project_type'],
     ),
     defineTool(
+      'get_session',
+      toolArguments => sessions.describeSession(toolArguments.session_id),
+      'Read a session by ID to resume discovery, planning, or approved work.',
+      readOnlyAnnotations,
+      { session_id: nonEmptyStringSchema },
+      ['session_id'],
+    ),
+    defineTool(
       'confirm_stack',
       toolArguments =>
         sessions.confirmStack(toolArguments.session_id, toolArguments.stack),

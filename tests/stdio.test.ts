@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ToolDefinition } from '../src/tools/types.js';
 import { createTestClient, parseToolOutput } from './helpers/stdio-client.js';
@@ -26,8 +29,9 @@ for (const serverEntry of serverEntries) {
       const listedTools = await client.request<{ tools: ToolDefinition[] }>(
         'tools/list',
       );
-      assert.equal(listedTools.tools.length, 8);
+      assert.equal(listedTools.tools.length, 9);
       const readOnlyTools = [
+        'get_session',
         'list_roles',
         'get_role',
         'get_implementation_kit',
@@ -51,6 +55,11 @@ for (const serverEntry of serverEntries) {
         session_id: string;
       }>(await client.callTool('start_harness', { project_type: 'new' }));
       const sessionArguments = { session_id: sessionId };
+      assert.deepEqual(
+        parseToolOutput(await client.callTool('get_session', sessionArguments)),
+        { ...sessionArguments, phase: 'discovery', stack: null, plan: null },
+      );
+      assert.ok((await client.callTool('get_session')).isError);
       assert.ok(
         (await client.callTool('get_implementation_kit', sessionArguments))
           .isError,
@@ -153,6 +162,81 @@ for (const serverEntry of serverEntries) {
           })
         ).isError,
       );
+    },
+  );
+
+  test(
+    `stdio restores sessions after restart (${serverEntry})`,
+    { timeout: 10_000 },
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'harness-sessions-'));
+      const sessionDirectory = join(directory, 'sessions');
+      let client = createTestClient(serverEntry, directory, sessionDirectory);
+      try {
+        const approval = { user_confirmation: 'yes' };
+        const approved = parseToolOutput<{ session_id: string }>(
+          await client.callTool('start_harness', { project_type: 'existing' }),
+        );
+        const proposed = parseToolOutput<{ session_id: string }>(
+          await client.callTool('start_harness', { project_type: 'new' }),
+        );
+        const approvedArgs = { session_id: approved.session_id };
+        const proposedArgs = { session_id: proposed.session_id };
+
+        for (const args of [approvedArgs, proposedArgs]) {
+          parseToolOutput(await client.callTool('confirm_stack', {
+            ...args, ...approval, stack: 'TypeScript',
+          }));
+          parseToolOutput(await client.callTool('propose_plan', {
+            ...args, plan: 'Проверить сборку',
+          }));
+        }
+        parseToolOutput(await client.callTool('approve_plan', {
+          ...approvedArgs, ...approval,
+        }));
+        await client.close();
+        client = createTestClient(serverEntry, undefined, sessionDirectory);
+
+        assert.deepEqual(
+          parseToolOutput(await client.callTool('get_session', approvedArgs)),
+          {
+            ...approvedArgs,
+            phase: 'approved',
+            stack: 'TypeScript',
+            plan: 'Проверить сборку',
+          },
+        );
+        const kit = parseToolOutput<{ plan: string }>(
+          await client.callTool('get_implementation_kit', approvedArgs),
+        );
+        assert.equal(kit.plan, 'Проверить сборку');
+        assert.deepEqual(
+          parseToolOutput(await client.callTool('get_session', proposedArgs)),
+          {
+            ...proposedArgs,
+            phase: 'proposed',
+            stack: 'TypeScript',
+            plan: 'Проверить сборку',
+          },
+        );
+        assert.ok((await client.callTool('get_implementation_kit', proposedArgs)).isError);
+        parseToolOutput(await client.callTool('propose_plan', {
+          ...approvedArgs,
+          plan: 'Новый план',
+        }));
+        assert.ok((await client.callTool('get_implementation_kit', approvedArgs)).isError);
+
+        await writeFile(join(sessionDirectory, proposed.session_id + '.json'), '{"phase":"approved"}');
+        const invalid = await client.callTool('get_session', proposedArgs);
+        assert.equal(invalid.isError, true);
+        assert.equal(invalid.content[0].text, 'Saved session is invalid');
+        const unknown = await client.callTool('get_session', { session_id: '../unknown' });
+        assert.equal(unknown.isError, true);
+        assert.equal(unknown.content[0].text, 'Unknown session; start again');
+      } finally {
+        await client.close();
+        await rm(directory, { recursive: true, force: true });
+      }
     },
   );
 }

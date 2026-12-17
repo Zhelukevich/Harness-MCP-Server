@@ -13,12 +13,14 @@ interface TestResponse<T> {
 export function createTestClient(
   serverEntry: string,
   workingDirectory?: string,
+  sessionDirectory?: string,
 ) {
   const serverArguments = serverEntry.endsWith('.ts')
     ? ['--import', import.meta.resolve('tsx'), serverEntry]
     : [serverEntry];
   const serverProcess = spawn(process.execPath, serverArguments, {
     cwd: workingDirectory,
+    env: { ...process.env, HARNESS_SESSION_DIR: sessionDirectory },
   });
   const outputReader = createInterface({ input: serverProcess.stdout });
   const responseLines = outputReader[Symbol.asyncIterator]();

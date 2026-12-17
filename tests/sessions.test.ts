@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createSessionService } from '../src/harness/sessions.js';
+import type { HarnessSession } from '../src/harness/types.js';
 
 test('session workflow requires stack confirmation and plan approval', () => {
   const sessions = createSessionService();
@@ -115,6 +116,30 @@ test('returned session snapshots cannot change the stored state', () => {
     plan: 'changed',
   });
   assert.deepEqual(sessions.getApprovedSession(sessionId), {
+    phase: 'approved',
+    stack: 'Go',
+    plan: 'minimal',
+  });
+});
+
+test('a failed store update preserves the previously approved session', () => {
+  const stored = new Map<string, Readonly<HarnessSession>>();
+  let failWrites = false;
+  const sessions = createSessionService({
+    get: id => stored.get(id),
+    set(id, session) {
+      if (failWrites) throw Error('Could not save session');
+      stored.set(id, session);
+    },
+  });
+  const { session_id: id } = sessions.start();
+  sessions.confirmStack(id, 'Go');
+  sessions.proposePlan(id, 'minimal');
+  sessions.approvePlan(id);
+  failWrites = true;
+
+  assert.throws(() => sessions.proposePlan(id, 'replacement'), /Could not save session/);
+  assert.deepEqual(sessions.getApprovedSession(id), {
     phase: 'approved',
     stack: 'Go',
     plan: 'minimal',

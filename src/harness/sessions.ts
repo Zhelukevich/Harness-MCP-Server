@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { HarnessSession } from './types.js';
+import type { HarnessSession, SessionStore } from './types.js';
 
-export function createSessionService() {
-  const sessions = new Map<string, HarnessSession>();
+export function createSessionService(
+  sessions: SessionStore = new Map<string, HarnessSession>(),
+) {
 
   function startSession(detectedStack?: string) {
     const sessionId = randomUUID();
@@ -22,33 +23,43 @@ export function createSessionService() {
     };
   }
 
-  function getSession(sessionId: string): HarnessSession {
+  function getSession(sessionId: string): Readonly<HarnessSession> {
     const session = sessions.get(sessionId);
     if (!session) throw Error('Unknown session; start again');
     return session;
   }
 
   function confirmStack(sessionId: string, stack: string) {
-    const session = getSession(sessionId);
-    session.stack = stack;
-    session.phase = 'confirmed';
-    delete session.plan;
-    return { phase: session.phase, stack: session.stack };
+    getSession(sessionId);
+    const updated = { phase: 'confirmed', stack } as const;
+    sessions.set(sessionId, updated);
+    return { ...updated };
   }
 
   function proposePlan(sessionId: string, plan: string) {
     const session = getSession(sessionId);
     if (!session.stack) throw Error('Confirm stack first');
-    session.plan = plan;
-    session.phase = 'proposed';
-    return { phase: session.phase, plan: session.plan };
+    const phase = 'proposed';
+    sessions.set(sessionId, { phase, stack: session.stack, plan });
+    return { phase, plan };
   }
 
   function approvePlan(sessionId: string) {
     const session = getSession(sessionId);
     if (session.phase !== 'proposed') throw Error('Propose plan first');
-    session.phase = 'approved';
-    return { phase: session.phase };
+    const phase = 'approved';
+    sessions.set(sessionId, { ...session, phase });
+    return { phase };
+  }
+
+  function describeSession(sessionId: string) {
+    const { phase, stack, plan } = getSession(sessionId);
+    return {
+      session_id: sessionId,
+      phase,
+      stack: stack ?? null,
+      plan: plan ?? null,
+    };
   }
 
   function getApprovedSession(sessionId: string): Readonly<HarnessSession> {
@@ -63,6 +74,7 @@ export function createSessionService() {
     confirmStack,
     proposePlan,
     approvePlan,
+    describeSession,
     getApprovedSession,
   };
 }
